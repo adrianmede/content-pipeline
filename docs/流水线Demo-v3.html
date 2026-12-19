@@ -1,0 +1,67 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>内容流水线 Demo v3</title><style>
+*{box-sizing:border-box}body{margin:0;font-family:-apple-system,"PingFang SC",sans-serif;background:#121016;color:#f2eef7;padding:16px 14px 40px}h1{font-size:20px;margin:4px 0}h2{font-size:16px;margin:22px 0 10px}.sub{color:#a99fc0;font-size:13px;line-height:1.6}.card{background:#1e1a2b;border:1px solid #342c4d;border-radius:14px;padding:14px;margin:10px 0}label{font-size:13px;color:#cbbfe8;display:block;margin:12px 0 6px}input,select{width:100%;padding:11px;border-radius:10px;border:1px solid #453a66;background:#16121f;color:#fff;font-size:14px}.row{display:flex;gap:8px}.row>*{flex:1}button{border:0;border-radius:999px;padding:12px 16px;font-size:15px;font-weight:600;cursor:pointer}.gold{background:#efc46a;color:#241a05;width:100%;margin-top:14px}.ghost{background:#2b2342;color:#e8defc}.steps div{padding:8px 0;color:#8f84ad;font-size:14px}.steps .on{color:#efc46a}.steps .done{color:#9fe8b1}.grid{display:grid;grid-template-columns:1fr;gap:10px}@media(min-width:700px){.grid{grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}}.plat{font-weight:700}.cover{height:120px;border-radius:10px;display:flex;align-items:center;justify-content:center;text-align:center;padding:10px;font-weight:700;margin:8px 0;line-height:1.5}.dy{background:linear-gradient(135deg,#3a2a5e,#7a3b69)}.xhs{background:linear-gradient(135deg,#5e2a3a,#a35d3b)}.sph{background:linear-gradient(135deg,#274156,#3b6b5e)}.tag{color:#b7a8e8;font-size:13px}.small{font-size:12px;color:#a99fc0;line-height:1.6}.hide{display:none}.nums{display:flex;gap:8px;text-align:center;flex-wrap:wrap}.nums div{flex:1;min-width:70px;background:#16121f;border-radius:10px;padding:10px}.nums b{font-size:17px;color:#efc46a;display:block}
+.chips{display:flex;gap:8px;flex-wrap:wrap}.chip{flex:1;min-width:96px;text-align:center;padding:13px 8px;border-radius:12px;border:1.5px solid #453a66;background:#16121f;color:#a99fc0;font-size:15px;font-weight:600;cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent}.chip .box{display:inline-block;width:16px;height:16px;border:1.5px solid #6b5d94;border-radius:4px;vertical-align:-3px;margin-right:7px;position:relative}.chip.on{border-color:#efc46a;color:#efc46a;background:#2b2113}.chip.on .box{background:#efc46a;border-color:#efc46a}.chip.on .box:after{content:"✓";position:absolute;inset:0;color:#241a05;font-size:12px;line-height:16px;font-weight:800}.combo{margin-top:10px;font-size:13px;color:#cbbfe8}.combo b{color:#efc46a}.warn{color:#ff9d9d;font-size:13px;margin-top:8px;display:none}
+</style></head><body>
+<h1>内容流水线 Demo v3</h1><p class="sub">一个链接对应任意平台组合：只发抖音、抖音+小红书、视频号+抖音、三个全发……勾哪个出哪个的发布包。素材来自 TikTok / Ins / YouTube · Demo 模拟，不真下载不真发布</p>
+
+<div class="card"><h2>① 投稿</h2>
+<label>素材渠道</label><select id="src"><option>TikTok</option><option>Instagram</option><option>YouTube</option></select>
+<label>视频链接</label><input id="link" placeholder="粘贴链接（Demo 随便填）" value="https://example.com/video/123">
+<label>发到哪个账号</label><select id="acc"><option>法绣号（优先跑通）</option><option>动画号（低频养号）</option><option>好物号</option></select>
+<label>发哪些平台（可多选，任意组合）</label>
+<div class="chips" id="chips">
+<div class="chip on" data-p="dy" onclick="toggle(this)"><span class="box"></span>🎵 抖音</div>
+<div class="chip on" data-p="xhs" onclick="toggle(this)"><span class="box"></span>📕 小红书</div>
+<div class="chip" data-p="sph" onclick="toggle(this)"><span class="box"></span>📺 视频号</div>
+</div>
+<p class="combo" id="combo"></p>
+<p class="warn" id="warn">至少勾选一个平台</p>
+<button class="gold" onclick="run()">开始处理</button></div>
+
+<div class="card steps hide" id="steps"><h2>② 处理中</h2>
+<div>⬇️ 下载原片、转写字幕</div><div>🔍 拆钩子与结构</div><div>✍️ 按账号档案改文案</div><div id="stepPack">📦 生成发布包</div></div>
+
+<div id="packs" class="hide"><h2 id="packsTitle">③ 发布包</h2><div class="grid" id="grid"></div>
+<div class="row"><button class="gold" style="flex:2" onclick="publish()">✅ 发</button><button class="ghost" onclick="alert('Demo：已记录修改意见，重新出包')">改</button><button class="ghost" onclick="alert('Demo：已弃稿，不进账号档案')">弃</button></div></div>
+
+<div class="card hide" id="data"><h2>④ 发布后数据回流（模拟 24 小时）</h2><div class="nums" id="nums"></div>
+<p class="small" id="dataNote"></p></div>
+
+<div class="card hide" id="topics"><h2>⑤ 主动选题推荐（按账号档案）</h2>
+<p>1. Ins 爆款：金线绣花过程特写 → 建议发抖音+视频号</p>
+<p>2. YouTube：法绣材料避坑长视频拆短 → 建议只发小红书清单体</p>
+<p>3. TikTok：绣娘一天的工作节奏 → 建议三平台同发</p>
+<p class="small">每条选题都会带建议的平台组合，你审核时可改勾选。</p></div>
+
+<script>
+var NAMES={dy:'抖音',xhs:'小红书',sph:'视频号'};
+var PACKS={
+dy:{icon:'🎵 抖音',cls:'dy',cover:'封面 9:16<br>「这针法，绣娘看了都停手」',title:'手停不下来！法式刺绣最解压的 30 秒',note:'钩子前置、口语化、评论区引导提问',tags:'#法绣 #刺绣 #手工治愈',play:'8.6万',like:'6,120',ask:31},
+xhs:{icon:'📕 小红书',cls:'xhs',cover:'封面 3:4 图文感<br>新手也能看懂的法绣入门',title:'法绣入门｜材料清单+避坑指南（收藏版）',note:'图文笔记感、清单体、收藏导向',tags:'#法式刺绣 #手工DIY #材料清单 #新手教程',play:'2.1万',like:'1,840',ask:12},
+sph:{icon:'📺 视频号',cls:'sph',cover:'封面 6:7<br>一针一线，慢工出细活',title:'法式刺绣的日常：慢工里的专注与治愈',note:'文案稳重、适合转发家庭群',tags:'#传统手工艺 #刺绣',play:'1.7万',like:'672',ask:4}
+};
+function selected(){return Array.prototype.map.call(document.querySelectorAll('.chip.on'),function(c){return c.dataset.p})}
+function refreshCombo(){var s=selected();var el=document.getElementById('combo');
+el.innerHTML=s.length?('本次组合：<b>'+s.map(function(p){return NAMES[p]}).join(' + ')+'</b>，只生成这 '+s.length+' 份发布包'):'还没勾选平台';
+document.getElementById('warn').style.display='none';}
+function toggle(el){el.classList.toggle('on');refreshCombo()}
+refreshCombo();
+function run(){var s=selected();if(!s.length){document.getElementById('warn').style.display='block';return}
+document.getElementById('packs').classList.add('hide');document.getElementById('data').classList.add('hide');document.getElementById('topics').classList.add('hide');
+document.getElementById('stepPack').textContent='📦 只生成 '+s.map(function(p){return NAMES[p]}).join('+')+' 发布包';
+var st=document.getElementById('steps');st.classList.remove('hide');st.scrollIntoView({behavior:'smooth'});
+var items=st.querySelectorAll('div');var labels=['⬇️ 下载原片、转写字幕','🔍 拆钩子与结构','✍️ 按账号档案改文案',document.getElementById('stepPack').textContent];
+items.forEach(function(i,idx){i.className='';i.textContent=labels[idx]});
+var k=0;var t=setInterval(function(){if(k>0){items[k-1].className='done';items[k-1].textContent='✅ '+labels[k-1].slice(2)}
+if(k>=items.length){clearInterval(t);showPacks(s);return}items[k].className='on';k++},700)}
+function showPacks(s){document.getElementById('packsTitle').textContent='③ 发布包（'+s.map(function(p){return NAMES[p]}).join(' + ')+'，共 '+s.length+' 份）';
+document.getElementById('grid').innerHTML=s.map(function(p){var d=PACKS[p];
+return '<div class="card"><div class="plat">'+d.icon+'</div><div class="cover '+d.cls+'">'+d.cover+'</div><p><b>标题：</b>'+d.title+'</p><p class="small">'+d.note+'</p><p class="tag">'+d.tags+'</p></div>'}).join('');
+var pk=document.getElementById('packs');pk.classList.remove('hide');pk.scrollIntoView({behavior:'smooth'})}
+function publish(){var s=selected();
+document.getElementById('nums').innerHTML=s.map(function(p){var d=PACKS[p];
+return '<div><b>'+d.play+'</b>'+NAMES[p]+'播放</div><div><b>'+d.ask+'</b>'+NAMES[p]+'咨询</div>'}).join('');
+document.getElementById('dataNote').textContent='只回流本次发布的 '+s.map(function(p){return NAMES[p]}).join('、')+' 数据，已更新账号档案：解压过程类选题数据好，下次主动选题多找这类。';
+document.getElementById('data').classList.remove('hide');document.getElementById('topics').classList.remove('hide');
+document.getElementById('data').scrollIntoView({behavior:'smooth'})}
+</script></body></html>
