@@ -1,0 +1,13 @@
+{
+  "name": "content-pipeline-local",
+  "version": "0.1.0",
+  "private": true,
+  "description": "本地内容流水线一期服务",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test",
+    "check": "node --check src/server.js"
+  },
+  "engines": { "node": ">=18" }
+}
