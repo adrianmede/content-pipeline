@@ -6,3 +6,9 @@
 - Cloudflare Access 只对绑定在 Cloudflare 上的自有域名生效；免费的 quick tunnel（trycloudflare 临时地址）地址每次变、且挂不了 Access。若用户没有域名，方案要二选一写明：买个便宜域名走 named tunnel+Access（年费几十元），或 quick tunnel+本地强口令（零成本但地址会变、安全性弱一档）。预验记录里写清选了哪条，不要默认 Access 能用。
 
 下一步：用户电脑+手机做 Tunnel 真机预验，结果写 docs/反馈/，通过后再开工业务代码。
+
+## 方案选择
+
+- [x] 当前选择零成本 quick tunnel + 应用强口令、HttpOnly 会话 Cookie 和限流。
+- [x] 已明确 quick tunnel 地址会变化，且不能配置 Cloudflare Access。
+- [ ] 若需要稳定地址或 Access，改用绑定自有域名的 named tunnel 后重新预验。
