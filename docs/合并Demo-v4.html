@@ -1,0 +1,120 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>内容流水线 Demo v4</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#070812;color:#f4f1ff;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+.phone{max-width:430px;margin:0 auto;min-height:100dvh;background:linear-gradient(180deg,#17122d,#0b0a18 45%);display:flex;flex-direction:column}
+.status{display:flex;justify-content:space-between;padding:12px 18px 6px;font-size:13px;color:#ddd6ff}
+.appbar{padding:8px 18px 12px;display:flex;justify-content:space-between;align-items:center}
+.appbar h1{font-size:21px;margin:0}.badge{font-size:11px;color:#ffd977;border:1px solid #6b5a26;padding:4px 8px;border-radius:999px}
+main{flex:1;overflow:auto;padding:0 16px 92px}
+.page{display:none}.page.on{display:block}
+.card{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.11);border-radius:18px;padding:16px;margin:12px 0}
+h2{font-size:17px;margin:4px 0 10px}h3{font-size:15px;margin:0 0 6px}.muted{color:#aaa4c7;font-size:13px;line-height:1.55}
+label{font-size:13px;color:#cfc9ee;display:block;margin:12px 0 6px}
+input,select,textarea{width:100%;background:#100e22;color:#fff;border:1px solid #39335f;border-radius:12px;padding:12px;font-size:15px;outline:none}
+.chips{display:flex;flex-wrap:wrap;gap:8px}.chip{border:1px solid #4a4374;background:#17142e;color:#d9d3ff;border-radius:999px;padding:9px 12px;font-size:13px;cursor:pointer}
+.chip.sel{background:#f2c14e;color:#241a00;border-color:#f2c14e;font-weight:700}
+.btn{width:100%;border:0;border-radius:14px;padding:14px;background:#f2c14e;color:#241a00;font-weight:800;font-size:16px;margin-top:16px;cursor:pointer}
+.btn2{background:#2a2450;color:#eeeaff}.row{display:flex;gap:8px}.row button{flex:1}
+.acct{display:flex;gap:12px;align-items:flex-start}.avatar{width:42px;height:42px;border-radius:14px;display:grid;place-items:center;font-weight:900;color:#17122d;flex:none}
+.tag{font-size:11px;padding:3px 7px;border-radius:999px;background:#2b2552;color:#d8d0ff}
+.steps div{padding:9px 0;color:#8f89b5;border-bottom:1px solid rgba(255,255,255,.07);font-size:14px}
+.steps div.done{color:#b8f3c9}.steps div.run{color:#ffd977}
+.pack{border-left:4px solid #f2c14e}.cover{height:120px;border-radius:14px;background:linear-gradient(135deg,#4b2e83,#b7791f);display:grid;place-items:center;font-weight:800;margin:10px 0;text-align:center;padding:12px}
+.title{font-weight:800;line-height:1.45}.small{font-size:12px;color:#aaa4c7}
+.bottom{position:fixed;left:50%;transform:translateX(-50%);bottom:0;width:min(430px,100%);background:rgba(13,11,28,.96);border-top:1px solid rgba(255,255,255,.12);display:grid;grid-template-columns:1fr 1fr 1fr;padding:8px 10px calc(10px + env(safe-area-inset-bottom));z-index:5}
+.nav{border:0;background:transparent;color:#9b95bd;padding:8px 4px;font-size:13px;cursor:pointer}.nav b{display:block;font-size:20px;margin-bottom:2px}.nav.on{color:#ffd977}
+.toast{display:none;background:#12351f;border:1px solid #2d7a46;color:#c9f5d6;border-radius:12px;padding:12px;margin:12px 0;font-size:14px}
+.filter{display:flex;gap:8px;overflow:auto;padding-bottom:4px}.filter .chip{white-space:nowrap}
+</style></head><body><div class="phone">
+<div class="status"><span id="clock">15:10</span><span>5G ▰▰▰▱ 🔋</span></div>
+<div class="appbar"><h1>内容流水线</h1><span class="badge">Demo v4 · 模拟</span></div>
+<main>
+<section id="page-post" class="page on">
+ <div class="card"><h2>投稿</h2><p class="muted">粘贴外网视频链接，勾选要发的具体账号，可跨平台任意组合，例如抖音A + 视频号B。</p>
+ <label>素材渠道</label><div class="chips" id="channels"></div>
+ <label>视频链接</label><input id="link" value="https://www.tiktok.com/@example/video/123456">
+ <label>选择账号（可多选）</label><div class="chips" id="postAccounts"></div>
+ <p class="muted" id="combo"></p>
+ <button class="btn" onclick="processPost()">开始处理</button>
+ <div class="steps" id="steps"></div><div id="packs"></div></div>
+</section>
+
+<section id="page-inbox" class="page">
+ <div class="card"><h2>选题收件箱</h2><p class="muted">今日新增 5 条 · 打开就能审核。点「做这条」生成发布包预览。</p>
+ <div class="filter" id="filters"></div><div id="topics"></div></div>
+</section>
+
+<section id="page-accounts" class="page">
+ <div class="card"><h2>账号注册表</h2><p class="muted">同一平台可以有多个账号，后面随时加。每个账号有自己的定位档案，文案风格和数据都按账号记。</p><div id="accountList"></div></div>
+ <div class="card"><h2>新增账号</h2>
+ <label>平台</label><select id="newPlatform"><option>抖音</option><option>视频号</option><option>小红书</option></select>
+ <label>账号名</label><input id="newName" placeholder="例如：抖音C · 好物">
+ <label>定位</label><input id="newRole" placeholder="例如：工具种草，引流到小程序">
+ <button class="btn" onclick="addAccount()">添加账号</button>
+ <div class="toast" id="toast"></div></div>
+</section>
+</main>
+<nav class="bottom">
+<button class="nav on" data-page="post" onclick="go('post',this)"><b>＋</b>投稿</button>
+<button class="nav" data-page="inbox" onclick="go('inbox',this)"><b>▤</b>收件箱</button>
+<button class="nav" data-page="accounts" onclick="go('accounts',this)"><b>◎</b>账号</button>
+</nav></div>
+<script>
+const colors={抖音:'#f2c14e',视频号:'#7ee2a8',小红书:'#ff8fab'};
+let accounts=[
+{id:1,platform:'抖音',name:'抖音A · 法绣',role:'法式刺绣材料与定制，引导私信咨询',fans:'示例 1.2万'},
+{id:2,platform:'抖音',name:'抖音B · 动画',role:'动画过程与幕后，积累专业粉丝',fans:'示例 3,800'},
+{id:3,platform:'视频号',name:'视频号A · 法绣',role:'稳重手艺内容，面向熟龄用户',fans:'示例 9,600'},
+{id:4,platform:'视频号',name:'视频号B · 日常',role:'生活与工具分享，低频养号',fans:'示例 2,100'},
+{id:5,platform:'小红书',name:'小红书A · 法绣',role:'图文清单与材料避坑，搜索引流',fans:'示例 6,400'}];
+let selected=new Set([1,4]), channel='TikTok', filter='全部';
+const channels=['TikTok','Instagram','YouTube'];
+function esc(s){return s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+function go(p,el){document.querySelectorAll('.page').forEach(x=>x.classList.remove('on'));document.getElementById('page-'+p).classList.add('on');document.querySelectorAll('.nav').forEach(x=>x.classList.remove('on'));el.classList.add('on');window.scrollTo(0,0)}
+function renderChannels(){document.getElementById('channels').innerHTML=channels.map(c=>`<button class="chip ${c===channel?'sel':''}" onclick="channel='${c}';renderChannels()">${c}</button>`).join('')}
+function renderAccounts(){
+ document.getElementById('accountList').innerHTML=accounts.map(a=>`<div class="card acct"><div class="avatar" style="background:${colors[a.platform]}">${a.platform[0]}</div><div><h3>${esc(a.name)} <span class="tag">${a.platform}</span></h3><div class="muted">${esc(a.role)}<br>${a.fans}</div></div></div>`).join('');
+ document.getElementById('postAccounts').innerHTML=accounts.map(a=>`<button class="chip ${selected.has(a.id)?'sel':''}" onclick="toggleAcct(${a.id})">${esc(a.name)}</button>`).join('');
+ const names=accounts.filter(a=>selected.has(a.id)).map(a=>a.name);
+ document.getElementById('combo').textContent=names.length?`本次组合：${names.join(' + ')}，生成 ${names.length} 份发布包`:'至少勾选一个账号';
+ renderFilters();renderTopics();
+}
+function toggleAcct(id){selected.has(id)?selected.delete(id):selected.add(id);renderAccounts()}
+function addAccount(){
+ const platform=document.getElementById('newPlatform').value;
+ const name=document.getElementById('newName').value.trim();
+ const role=document.getElementById('newRole').value.trim()||'待完善定位';
+ if(!name){alert('先填账号名');return}
+ const a={id:Date.now(),platform,name,role,fans:'新账号 · 0'};
+ accounts.push(a);selected.add(a.id);renderAccounts();
+ document.getElementById('newName').value='';document.getElementById('newRole').value='';
+ const t=document.getElementById('toast');t.style.display='block';t.textContent=`已添加「${name}」，投稿页也能选它了。`;
+}
+function packFor(a){
+ const style=a.name.includes('法绣')?['这块布为什么越看越贵？','法绣材料别乱买，先看这3处细节','#法式刺绣 #手工 #材料清单']:
+ a.name.includes('动画')?['一个动作，动画师要改多少遍？','把参考拆开看，节奏藏在停顿里',' #动画 #幕后 #游戏动画']:
+ ['这个小工具，省下我半小时','真实使用过程，不吹不黑','#好物分享 #效率工具'];
+ const fmt=a.platform==='抖音'?'9:16 竖屏 · 钩子标题':a.platform==='小红书'?'3:4 封面 · 图文清单':'6:7 封面 · 稳重文案';
+ return `<div class="card pack"><span class="tag">${a.platform}</span> <b>${esc(a.name)}</b><div class="cover">${fmt}<br><span class="small">封面占位</span></div><div class="title">${style[0]}</div><p class="muted">${style[1]}</p><p class="small">${style[2]}</p><div class="row"><button class="btn" onclick="this.textContent='已确认发布（模拟）'">发</button><button class="btn btn2" onclick="alert('把修改意见发给 Maddy 后重出（模拟）')">改</button><button class="btn btn2" onclick="this.closest('.pack').remove()">弃</button></div></div>`;
+}
+function processPost(){
+ const chosen=accounts.filter(a=>selected.has(a.id));
+ if(!chosen.length){alert('至少勾选一个账号');return}
+ const steps=['下载视频并转写字幕','拆解钩子与结构','按每个账号档案改标题文案',`生成 ${chosen.length} 份发布包`];
+ const box=document.getElementById('steps');document.getElementById('packs').innerHTML='';
+ box.innerHTML=steps.map((s,i)=>`<div id="st${i}">○ ${s}</div>`).join('');
+ steps.forEach((s,i)=>setTimeout(()=>{const el=document.getElementById('st'+i);el.className='run';el.textContent='◌ '+s;
+   setTimeout(()=>{el.className='done';el.textContent='✓ '+s;if(i===steps.length-1)document.getElementById('packs').innerHTML=chosen.map(packFor).join('')},450)},i*550));
+}
+const topics=[
+{src:'TikTok',acct:'抖音A · 法绣',why:'材料特写钩子强，适合引咨询',title:'珠片一抖，为什么高级感就出来了？',combo:'抖音A + 小红书A'},
+{src:'Instagram',acct:'小红书A · 法绣',why:'清单型内容，搜索长尾好',title:'新手法绣材料避坑清单',combo:'小红书A'},
+{src:'YouTube',acct:'抖音B · 动画',why:'过程拆解完整，适合专业号',title:'走路循环里最容易错的一帧',combo:'抖音B + 视频号B'},
+{src:'TikTok',acct:'视频号A · 法绣',why:'节奏慢、画面稳，合视频号受众',title:'一针一线，慢慢绣完一朵花',combo:'视频号A'},
+{src:'Instagram',acct:'视频号B · 日常',why:'工具演示直观，可种草',title:'桌面小工具真实使用记录',combo:'视频号B + 抖音B'}];
+function renderFilters(){const fs=['全部',...new Set(topics.map(t=>t.acct))];document.getElementById('filters').innerHTML=fs.map(f=>`<button class="chip ${f===filter?'sel':''}" onclick="filter='${f}';renderFilters();renderTopics()">${f}</button>`).join('')}
+function renderTopics(){const list=topics.filter(t=>filter==='全部'||t.acct===filter);
+ document.getElementById('topics').innerHTML=list.map((t,i)=>`<div class="card"><span class="tag">${t.src}</span> <span class="tag">${t.acct}</span><h3 style="margin-top:10px">${t.title}</h3><p class="muted">为什么推：${t.why}<br>建议组合：${t.combo}</p><div class="row"><button class="btn" onclick="this.parentElement.nextElementSibling.style.display='block'">做这条</button><button class="btn btn2" onclick="alert('记录修改意见（模拟）')">改</button><button class="btn btn2" onclick="this.closest('.card').remove()">弃</button></div><div style="display:none"><div class="cover">发布包预览（模拟）</div><p class="muted">标题、文案、标签已按账号档案生成，审核后发布。</p><button class="btn" onclick="this.textContent='已确认发布（模拟）'">发</button></div></div>`).join('')||'<p class="muted">这个账号暂无待审选题。</p>'}
+function tick(){const d=new Date();document.getElementById('clock').textContent=String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')}tick();setInterval(tick,30000);
+renderChannels();renderAccounts();
+</script></body></html>
