@@ -35,10 +35,83 @@ function aggregate(submission, packages) { const owned = packages.filter((item) 
 function recordEvent(store, packageId, action, comment, actor = 'local-user') { store.events.push({ id: id('evt'), packageId, action, comment: comment || '', actor, createdAt: now() }) }
 function actionPackage(store, pkg, action, comment) { const transitions = { do: ['new', 'failed', 'changes_requested'], retry: ['failed'], send: ['ready_for_review'], change: ['ready_for_review'], discard: ['new', 'queued', 'failed', 'changes_requested', 'ready_for_review'], confirm_published: ['manual_publish'] }; if (!transitions[action] || !transitions[action].includes(pkg.status)) return '当前状态不允许该操作'; const next = { do: 'queued', retry: 'queued', send: 'manual_publish', change: 'changes_requested', discard: 'discarded', confirm_published: 'published' }[action]; pkg.status = next; pkg.reviewStatus = next; pkg.updatedAt = now(); recordEvent(store, pkg.id, action, comment); return '' }
 function runCommand(command, args, options = {}) { return new Promise((resolve, reject) => { const child = spawn(command, args, { cwd: options.cwd, windowsHide: true }); let stdout = ''; let stderr = ''; const timer = setTimeout(() => { child.kill(); reject(new Error(`${command} 超时`)) }, options.timeoutMs || 10 * 60 * 1000); child.stdout.on('data', (chunk) => { stdout += chunk }); child.stderr.on('data', (chunk) => { stderr += chunk }); child.on('error', (error) => { clearTimeout(timer); reject(error) }); child.on('close', (code) => { clearTimeout(timer); if (code === 0) resolve({ stdout, stderr }); else reject(new Error(`${command} 退出码 ${code}: ${stderr.slice(-500)}`)) }) }) }
+async function fetchWithTimeout(url, options = {}, timeoutMs = 120000) {
+  if (typeof fetch !== 'function') throw new Error('FETCH_UNAVAILABLE: 当前 Node 版本不支持 fetch')
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try { return await fetch(url, { ...options, signal: controller.signal }) } catch (error) { if (error.name === 'AbortError') throw new Error(`PROVIDER_TIMEOUT: ${url}`); throw error } finally { clearTimeout(timer) }
+}
+function zhipuSettings() {
+  const apiKey = String(process.env.ZHIPU_API_KEY || '').trim()
+  if (!apiKey) throw new Error('ZHIPU_API_KEY_REQUIRED: 未配置智谱 API Key，请设置本地环境变量 ZHIPU_API_KEY')
+  const base = String(process.env.ZHIPU_API_BASE || 'https://open.bigmodel.cn/api/paas/v4').replace(/\/$/, '')
+  return { apiKey, base, transcriptModel: process.env.ZHIPU_TRANSCRIPT_MODEL || 'glm-asr', rewriteModel: process.env.ZHIPU_REWRITE_MODEL || 'glm-4-flash' }
+}
+async function readProviderResponse(response) {
+  const raw = await response.text()
+  let payload
+  try { payload = raw ? JSON.parse(raw) : {} } catch { payload = { text: raw } }
+  if (!response.ok) {
+    const detail = payload.error && (payload.error.message || payload.error.code) || payload.message || raw.slice(0, 500)
+    throw new Error(`ZHIPU_API_ERROR: HTTP ${response.status} ${detail}`)
+  }
+  return payload
+}
+function responseText(payload) {
+  if (typeof payload.text === 'string' && payload.text.trim()) return payload.text.trim()
+  if (typeof payload.transcript === 'string' && payload.transcript.trim()) return payload.transcript.trim()
+  if (payload.data && typeof payload.data.text === 'string' && payload.data.text.trim()) return payload.data.text.trim()
+  const choice = payload.choices && payload.choices[0]
+  if (choice && choice.message && typeof choice.message.content === 'string') return choice.message.content.trim()
+  if (choice && typeof choice.text === 'string') return choice.text.trim()
+  throw new Error('ZHIPU_EMPTY_RESPONSE: 智谱 Provider 未返回文字内容')
+}
+async function zhipuTranscript(videoPath, outputPath) {
+  const settings = zhipuSettings()
+  const form = new FormData()
+  form.append('model', settings.transcriptModel)
+  form.append('file', new Blob([fs.readFileSync(videoPath)], { type: 'video/mp4' }), path.basename(videoPath))
+  const response = await fetchWithTimeout(`${settings.base}/audio/transcriptions`, { method: 'POST', headers: { Authorization: `Bearer ${settings.apiKey}` }, body: form })
+  const payload = await readProviderResponse(response)
+  const transcript = { provider: 'zhipu', model: settings.transcriptModel, text: responseText(payload), requiresReview: true, generatedAt: now() }
+  fs.writeFileSync(outputPath, JSON.stringify(transcript, null, 2))
+  return transcript
+}
+function parseJsonContent(content) {
+  const text = String(content || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
+  try { return JSON.parse(text) } catch { throw new Error('ZHIPU_INVALID_REWRITE: 智谱改写结果不是有效 JSON') }
+}
+function forbiddenMatches(copy, forbiddenWords) {
+  const words = Array.isArray(forbiddenWords) ? forbiddenWords.map((item) => String(item).trim()).filter(Boolean) : []
+  const haystack = [copy.title, copy.body, ...(Array.isArray(copy.tags) ? copy.tags : [])].join('\n')
+  return words.filter((word) => haystack.includes(word))
+}
+async function zhipuRewrite(transcriptPath, context, outputPath) {
+  const settings = zhipuSettings()
+  const transcript = JSON.parse(fs.readFileSync(transcriptPath, 'utf8'))
+  const prompt = [
+    '你是短视频内容编辑。请根据以下转写正文和账号资料，生成适合发布前人工审核的中文文案。',
+    '严格只返回 JSON，不要 Markdown，字段必须是 title（字符串）、body（字符串）、tags（字符串数组）。',
+    `账号定位：${context.positioning || ''}`,
+    `目标受众：${context.audience || ''}`,
+    `标题套路：${JSON.stringify(context.titlePatterns || [])}`,
+    `禁用词：${JSON.stringify(context.forbiddenWords || [])}`,
+    `优质选题：${JSON.stringify(context.goodTopics || [])}`,
+    `转写正文：${transcript.text || ''}`
+  ].join('\n')
+  const response = await fetchWithTimeout(`${settings.base}/chat/completions`, { method: 'POST', headers: { Authorization: `Bearer ${settings.apiKey}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: settings.rewriteModel, temperature: 0.7, messages: [{ role: 'system', content: '只输出符合要求的 JSON。' }, { role: 'user', content: prompt }] }) })
+  const payload = await readProviderResponse(response)
+  const content = responseText(payload)
+  const result = parseJsonContent(content)
+  if (!result || typeof result.title !== 'string' || typeof result.body !== 'string' || !Array.isArray(result.tags)) throw new Error('ZHIPU_INVALID_REWRITE: 缺少 title、body 或 tags 字段')
+  const matches = forbiddenMatches(result, context.forbiddenWords)
+  if (matches.length) throw new Error(`FORBIDDEN_WORDS: 改写结果命中账号禁用词：${matches.join('、')}`)
+  const copy = { provider: 'zhipu', model: settings.rewriteModel, title: result.title.trim(), body: result.body.trim(), tags: result.tags.map((item) => String(item).trim()).filter(Boolean).slice(0, 10), requiresReview: true, generatedAt: now() }
+  fs.writeFileSync(outputPath, JSON.stringify(copy, null, 2))
+  return copy
+}
 function crc32(buffer) { let crc = 0xffffffff; for (const byte of buffer) { crc ^= byte; for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0) }; return (crc ^ 0xffffffff) >>> 0 }
 function createZipArchive(outputPath, files) { const locals = []; const centrals = []; let offset = 0; for (const file of files) { const name = Buffer.from(file.name); const data = fs.readFileSync(file.path); const crc = crc32(data); const local = Buffer.alloc(30); local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(0, 6); local.writeUInt16LE(0, 8); local.writeUInt16LE(0, 10); local.writeUInt16LE(0, 12); local.writeUInt32LE(crc, 14); local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22); local.writeUInt16LE(name.length, 26); local.writeUInt16LE(0, 28); locals.push(local, name, data); const central = Buffer.alloc(46); central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE(20, 4); central.writeUInt16LE(20, 6); central.writeUInt16LE(0, 8); central.writeUInt16LE(0, 10); central.writeUInt16LE(0, 12); central.writeUInt16LE(0, 14); central.writeUInt32LE(crc, 16); central.writeUInt32LE(data.length, 20); central.writeUInt32LE(data.length, 24); central.writeUInt16LE(name.length, 28); central.writeUInt16LE(0, 30); central.writeUInt16LE(0, 32); central.writeUInt16LE(0, 34); central.writeUInt16LE(0, 36); central.writeUInt32LE(0, 38); central.writeUInt32LE(offset, 42); centrals.push(central, name); offset += local.length + name.length + data.length }; const centralSize = centrals.reduce((sum, part) => sum + part.length, 0); const end = Buffer.alloc(22); end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(0, 4); end.writeUInt16LE(0, 6); end.writeUInt16LE(files.length, 8); end.writeUInt16LE(files.length, 10); end.writeUInt32LE(centralSize, 12); end.writeUInt32LE(offset, 16); end.writeUInt16LE(0, 20); fs.writeFileSync(outputPath, Buffer.concat([...locals, ...centrals, end])) }
-function builtinTranscript(videoPath, outputPath) { const transcript = { provider: 'builtin-local', text: `本地默认转写记录，素材文件 ${path.basename(videoPath)} 已进入处理流程。`, requiresReview: true, generatedAt: now() }; fs.writeFileSync(outputPath, JSON.stringify(transcript, null, 2)); return transcript }
-function builtinRewrite(transcriptPath, context, outputPath) { const transcript = JSON.parse(fs.readFileSync(transcriptPath, 'utf8')); const positioning = context.positioning || '日常内容'; const title = context.titlePatterns && context.titlePatterns[0] ? context.titlePatterns[0] : `${positioning}素材分享`; const tags = [...new Set([positioning, ...(context.goodTopics || [])].filter(Boolean))].slice(0, 5); const copy = { provider: 'builtin-local', title, body: `${positioning}内容整理。${transcript.text}`, tags, requiresReview: true, generatedAt: now() }; fs.writeFileSync(outputPath, JSON.stringify(copy, null, 2)); return copy }
 async function processPackage(store, submission, pkg) {
   const packageDir = path.join(PROCESSING_DIR, submission.id, pkg.id); fs.mkdirSync(packageDir, { recursive: true }); pkg.status = 'processing'; pkg.processing = { startedAt: now(), steps: [] }; pkg.updatedAt = now(); writeStore(store); recordEvent(store, pkg.id, 'processing_started', '')
   try {
@@ -46,16 +119,18 @@ async function processPackage(store, submission, pkg) {
     const account = store.accounts.find((item) => item.id === pkg.accountId)
     if (!account) throw new Error('ACCOUNT_NOT_FOUND: 目标账号不存在')
     const ytdlp = process.env.YTDLP_BIN || 'yt-dlp'; const ffmpeg = process.env.FFMPEG_BIN || 'ffmpeg'; const transcriptProvider = process.env.TRANSCRIPT_PROVIDER_COMMAND; const rewriteProvider = process.env.REWRITE_PROVIDER_COMMAND
+    if (!transcriptProvider || !rewriteProvider) zhipuSettings()
     pkg.processing.steps.push({ name: 'download', startedAt: now() }); await runCommand(ytdlp, ['--no-playlist', '--restrict-filenames', '-o', path.join(packageDir, 'source.%(ext)s'), submission.sourceUrl], { cwd: packageDir }); pkg.processing.steps[0].finishedAt = now()
     const source = fs.readdirSync(packageDir).find((item) => /^source\./.test(item) && !item.endsWith('.json')); if (!source) throw new Error('DOWNLOAD_OUTPUT_MISSING: yt-dlp 未生成视频文件')
     pkg.processing.steps.push({ name: 'transcode', startedAt: now() }); await runCommand(ffmpeg, ['-y', '-i', path.join(packageDir, source), '-c:v', 'libx264', '-c:a', 'aac', path.join(packageDir, 'video.mp4')], { cwd: packageDir }); await runCommand(ffmpeg, ['-y', '-i', path.join(packageDir, 'video.mp4'), '-frames:v', '1', path.join(packageDir, 'cover.jpg')], { cwd: packageDir }); pkg.processing.steps.at(-1).finishedAt = now()
-    const transcriptPath = path.join(packageDir, 'transcript.json'); pkg.processing.steps.push({ name: 'transcription', provider: transcriptProvider ? 'command' : 'builtin-local', startedAt: now() }); if (transcriptProvider) await runCommand(transcriptProvider, [path.join(packageDir, 'video.mp4'), transcriptPath], { cwd: packageDir }); else builtinTranscript(path.join(packageDir, 'video.mp4'), transcriptPath); pkg.processing.steps.at(-1).finishedAt = now()
-    const copyPath = path.join(packageDir, 'copy.json'); pkg.processing.steps.push({ name: 'rewrite', provider: rewriteProvider ? 'command' : 'builtin-local', startedAt: now() }); if (rewriteProvider) await runCommand(rewriteProvider, [transcriptPath, JSON.stringify({ positioning: account.positioning, audience: account.audience, titlePatterns: account.titlePatterns, forbiddenWords: account.forbiddenWords, goodTopics: account.goodTopics }), copyPath], { cwd: packageDir }); else builtinRewrite(transcriptPath, account, copyPath); const copy = JSON.parse(fs.readFileSync(copyPath, 'utf8')); pkg.processing.steps.at(-1).finishedAt = now()
-    const copyText = `标题：${copy.title || ''}\n\n正文：${copy.body || ''}\n\n标签：${(copy.tags || []).join('、')}\n`; const copyTextPath = path.join(packageDir, 'copy.txt'); fs.writeFileSync(copyTextPath, copyText); const archivePath = path.join(packageDir, 'package.zip'); createZipArchive(archivePath, [{ name: 'video.mp4', path: path.join(packageDir, 'video.mp4') }, { name: 'cover.jpg', path: path.join(packageDir, 'cover.jpg') }, { name: 'copy.txt', path: copyTextPath }])
-    pkg.videoPath = path.join(packageDir, 'video.mp4'); pkg.coverPath = path.join(packageDir, 'cover.jpg'); pkg.copyPath = copyTextPath; pkg.archivePath = archivePath; pkg.title = String(copy.title || ''); pkg.body = String(copy.body || ''); pkg.tags = Array.isArray(copy.tags) ? copy.tags : []; pkg.previewStatus = 'ready'; pkg.status = 'ready_for_review'; pkg.reviewStatus = 'ready_for_review'; pkg.processing.finishedAt = now(); pkg.updatedAt = now(); recordEvent(store, pkg.id, 'processing_completed', '真实下载、转码、转写、改写和发布包打包链路完成'); writeStore(store)
+    const transcriptPath = path.join(packageDir, 'transcript.json'); pkg.processing.steps.push({ name: 'transcription', provider: transcriptProvider ? 'command' : 'zhipu', startedAt: now() }); if (transcriptProvider) await runCommand(transcriptProvider, [path.join(packageDir, 'video.mp4'), transcriptPath], { cwd: packageDir }); else await zhipuTranscript(path.join(packageDir, 'video.mp4'), transcriptPath); pkg.processing.steps.at(-1).finishedAt = now()
+    const copyPath = path.join(packageDir, 'copy.json'); pkg.processing.steps.push({ name: 'rewrite', provider: rewriteProvider ? 'command' : 'zhipu', startedAt: now() }); if (rewriteProvider) await runCommand(rewriteProvider, [transcriptPath, JSON.stringify({ positioning: account.positioning, audience: account.audience, titlePatterns: account.titlePatterns, forbiddenWords: account.forbiddenWords, goodTopics: account.goodTopics }), copyPath], { cwd: packageDir }); else await zhipuRewrite(transcriptPath, account, copyPath); const copy = JSON.parse(fs.readFileSync(copyPath, 'utf8')); const forbidden = forbiddenMatches(copy, account.forbiddenWords); if (forbidden.length) throw new Error(`FORBIDDEN_WORDS: 改写结果命中账号禁用词：${forbidden.join('、')}`); pkg.processing.steps.at(-1).finishedAt = now()
+    const reviewNotice = copy.requiresReview === false ? '' : '\n\n审核提示：本稿由 AI 生成或改写，发布前必须人工核对事实、版权、禁用词和平台规则。'
+    const copyText = `标题：${copy.title || ''}\n\n正文：${copy.body || ''}\n\n标签：${(copy.tags || []).join('、')}${reviewNotice}\n`; const copyTextPath = path.join(packageDir, 'copy.txt'); fs.writeFileSync(copyTextPath, copyText); const archivePath = path.join(packageDir, 'package.zip'); createZipArchive(archivePath, [{ name: 'video.mp4', path: path.join(packageDir, 'video.mp4') }, { name: 'cover.jpg', path: path.join(packageDir, 'cover.jpg') }, { name: 'copy.txt', path: copyTextPath }])
+    pkg.videoPath = path.join(packageDir, 'video.mp4'); pkg.coverPath = path.join(packageDir, 'cover.jpg'); pkg.copyPath = copyTextPath; pkg.archivePath = archivePath; pkg.title = String(copy.title || ''); pkg.body = String(copy.body || ''); pkg.tags = Array.isArray(copy.tags) ? copy.tags : []; pkg.previewStatus = 'ready'; pkg.status = 'ready_for_review'; pkg.reviewStatus = 'ready_for_review'; pkg.processing.finishedAt = now(); pkg.updatedAt = now(); recordEvent(store, pkg.id, 'processing_completed', `下载、转码、${transcriptProvider ? '自定义转写命令' : '智谱转写'}、${rewriteProvider ? '自定义改写命令' : '智谱改写'}和发布包打包完成，仍需人工审核`); writeStore(store)
   } catch (error) { pkg.status = 'failed'; pkg.reviewStatus = 'failed'; pkg.error = { message: error.message, retryable: true, failedAt: now() }; pkg.processing.finishedAt = now(); recordEvent(store, pkg.id, 'processing_failed', error.message); writeStore(store) }
 }
-function routeStatic(req, res) { const publicRoot = path.join(__dirname, '..', 'public'); const requested = req.url === '/' || req.url.startsWith('/?') ? 'index.html' : decodeURIComponent(req.url.split('?')[0].replace(/^\//, '')); if (!/^[a-zA-Z0-9._-]+$/.test(requested)) return fail(res, 404, 'NOT_FOUND', '页面不存在'); const file = path.join(publicRoot, requested); if (!fs.existsSync(file)) return fail(res, 404, 'NOT_FOUND', '页面不存在'); const types = { '.webmanifest': 'application/manifest+json', '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.css': 'text/css; charset=utf-8' }; return send(res, 200, fs.readFileSync(file), { 'content-type': types[path.extname(requested)] || 'application/octet-stream' }) }
+function routeStatic(req, res) { const publicRoot = path.join(__dirname, '..', 'public'); const requested = req.url === '/' || req.url.startsWith('/?') ? 'index.html' : decodeURIComponent(req.url.split('?')[0].replace(/^\//, '')); if (!/^[a-zA-Z0-9._-]+$/.test(requested)) return fail(res, 404, 'NOT_FOUND', '页面不存在'); const file = path.join(publicRoot, requested); if (!fs.existsSync(file)) return fail(res, 404, 'NOT_FOUND', '页面不存在'); const types = { '.webmanifest': 'application/manifest+json', '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.css': 'text/css; charset=utf-8' }; return send(res, 200, fs.readFileSync(file), { 'content-type': types[path.extname(requested)] || 'application/octet-stream' }) }
 async function handle(req, res) {
   const url = new URL(req.url, `http://${HOST}:${PORT}`)
   const isLogin = req.method === 'POST' && url.pathname === '/api/auth/login'; if (rateLimited(req, isLogin ? 'login' : 'normal', isLogin ? 5 : 120)) return fail(res, 429, 'RATE_LIMITED', '请求过于频繁')
@@ -84,4 +159,4 @@ async function handle(req, res) {
 }
 function createServer() { return http.createServer((req, res) => { handle(req, res).catch((error) => { console.error(error.message); fail(res, 400, 'REQUEST_FAILED', error.message) }) }) }
 if (require.main === module) createServer().listen(PORT, HOST, () => console.log(`content-pipeline listening on http://${HOST}:${PORT}`))
-module.exports = { createServer, readStore, writeStore, validateTargets, aggregate, actionPackage, processPackage, createZipArchive, builtinTranscript, builtinRewrite, DATA_FILE }
+module.exports = { createServer, readStore, writeStore, validateTargets, aggregate, actionPackage, processPackage, createZipArchive, zhipuTranscript, zhipuRewrite, parseJsonContent, forbiddenMatches, DATA_FILE }

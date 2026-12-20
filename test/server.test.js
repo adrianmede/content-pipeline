@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
-const { validateTargets, aggregate, actionPackage, processPackage, builtinTranscript, builtinRewrite, createZipArchive } = require('../src/server')
+const { validateTargets, aggregate, actionPackage, processPackage, zhipuTranscript, zhipuRewrite, createZipArchive } = require('../src/server')
 
 test('targets require an active account with matching platform and no duplicates', () => {
   const accounts = [{ id: 'a', platform: 'douyin', status: 'active' }]
@@ -37,16 +37,39 @@ test('processing without a source fails with an explicit reason', async () => {
   assert.match(pkg.error.message, /SOURCE_URL_REQUIRED/)
 })
 
-test('built-in providers generate copy fields and a zip archive', () => {
+test('mock Zhipu providers pass transcript text into rewrite and generate a zip archive', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'content-pipeline-'))
   const video = path.join(dir, 'video.mp4'); const transcript = path.join(dir, 'transcript.json'); const copy = path.join(dir, 'copy.json'); const text = path.join(dir, 'copy.txt'); const zip = path.join(dir, 'package.zip')
   fs.writeFileSync(video, 'video')
-  builtinTranscript(video, transcript)
-  const result = builtinRewrite(transcript, { positioning: '测试定位', titlePatterns: ['测试标题'], goodTopics: ['测试标签'] }, copy)
-  fs.writeFileSync(text, `标题：${result.title}\n正文：${result.body}\n标签：${result.tags.join('、')}`)
-  createZipArchive(zip, [{ name: 'video.mp4', path: video }, { name: 'copy.txt', path: text }])
-  assert.equal(result.provider, 'builtin-local')
-  assert.equal(fs.existsSync(zip), true)
-  assert.ok(fs.statSync(zip).size > 30)
-  fs.rmSync(dir, { recursive: true, force: true })
+  const previousKey = process.env.ZHIPU_API_KEY
+  const previousFetch = global.fetch
+  process.env.ZHIPU_API_KEY = 'mock-key'
+  global.fetch = async (url, options) => {
+    if (String(url).endsWith('/audio/transcriptions')) return { ok: true, status: 200, text: async () => JSON.stringify({ text: '这是来自音频的真实转写内容' }) }
+    const request = JSON.parse(options.body)
+    assert.match(request.messages[1].content, /这是来自音频的真实转写内容/)
+    return { ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: JSON.stringify({ title: '测试标题', body: '根据这是来自音频的真实转写内容改写', tags: ['测试标签'] }) } }] }) }
+  }
+  try {
+    await zhipuTranscript(video, transcript)
+    const result = await zhipuRewrite(transcript, { positioning: '测试定位', titlePatterns: ['测试标题'], goodTopics: ['测试标签'] }, copy)
+    fs.writeFileSync(text, `标题：${result.title}\n正文：${result.body}\n标签：${result.tags.join('、')}\n\n审核提示：发布前必须人工审核。`)
+    createZipArchive(zip, [{ name: 'video.mp4', path: video }, { name: 'copy.txt', path: text }])
+    assert.equal(result.provider, 'zhipu')
+    assert.match(result.body, /这是来自音频的真实转写内容/)
+    assert.equal(fs.existsSync(zip), true)
+    assert.ok(fs.statSync(zip).size > 30)
+  } finally {
+    if (previousKey === undefined) delete process.env.ZHIPU_API_KEY
+    else process.env.ZHIPU_API_KEY = previousKey
+    global.fetch = previousFetch
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Zhipu provider fails clearly when the local key is missing', async () => {
+  const previousKey = process.env.ZHIPU_API_KEY
+  delete process.env.ZHIPU_API_KEY
+  try { await assert.rejects(() => zhipuTranscript('missing-video.mp4', 'missing-transcript.json'), /ZHIPU_API_KEY_REQUIRED/) }
+  finally { if (previousKey !== undefined) process.env.ZHIPU_API_KEY = previousKey }
 })
