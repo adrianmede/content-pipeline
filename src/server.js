@@ -4,6 +4,20 @@ const fs = require('fs')
 const path = require('path')
 const { spawn } = require('child_process')
 
+function loadDotEnv(file = process.env.DOTENV_FILE || path.join(process.cwd(), '.env')) {
+  if (!fs.existsSync(file)) return
+  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    const match = trimmed.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/)
+    if (!match || Object.prototype.hasOwnProperty.call(process.env, match[1])) continue
+    let value = match[2].trim()
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1)
+    process.env[match[1]] = value
+  }
+}
+loadDotEnv()
+
 const HOST = process.env.HOST || '127.0.0.1'
 const PORT = Number(process.env.PORT || 8787)
 const DATA_FILE = process.env.DATA_FILE || path.join(process.cwd(), 'data', 'store.json')
@@ -41,11 +55,31 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 120000) {
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try { return await fetch(url, { ...options, signal: controller.signal }) } catch (error) { if (error.name === 'AbortError') throw new Error(`PROVIDER_TIMEOUT: ${url}`); throw error } finally { clearTimeout(timer) }
 }
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+async function fetchProviderWithRetry(url, options = {}, timeoutMs = 120000, maxAttempts = 3) {
+  let lastError
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const response = await fetchWithTimeout(url, options, timeoutMs)
+      if ((response.status === 429 || response.status >= 500) && attempt < maxAttempts) {
+        await response.arrayBuffer().catch(() => undefined)
+        await sleep(250 * (2 ** (attempt - 1)))
+        continue
+      }
+      return response
+    } catch (error) {
+      lastError = error
+      if (attempt < maxAttempts) await sleep(250 * (2 ** (attempt - 1)))
+      else throw error
+    }
+  }
+  throw lastError || new Error('PROVIDER_REQUEST_FAILED')
+}
 function zhipuSettings() {
   const apiKey = String(process.env.ZHIPU_API_KEY || '').trim()
   if (!apiKey) throw new Error('ZHIPU_API_KEY_REQUIRED: 未配置智谱 API Key，请设置本地环境变量 ZHIPU_API_KEY')
   const base = String(process.env.ZHIPU_API_BASE || 'https://open.bigmodel.cn/api/paas/v4').replace(/\/$/, '')
-  return { apiKey, base, transcriptModel: process.env.ZHIPU_TRANSCRIPT_MODEL || 'glm-asr', rewriteModel: process.env.ZHIPU_REWRITE_MODEL || 'glm-4-flash' }
+  return { apiKey, base, transcriptModel: process.env.ZHIPU_TRANSCRIPT_MODEL || 'glm-asr-2511', rewriteModel: process.env.ZHIPU_REWRITE_MODEL || 'glm-4-flash' }
 }
 async function readProviderResponse(response) {
   const raw = await response.text()
@@ -66,14 +100,20 @@ function responseText(payload) {
   if (choice && typeof choice.text === 'string') return choice.text.trim()
   throw new Error('ZHIPU_EMPTY_RESPONSE: 智谱 Provider 未返回文字内容')
 }
-async function zhipuTranscript(videoPath, outputPath) {
+async function zhipuTranscript(audioInput, outputPath) {
   const settings = zhipuSettings()
-  const form = new FormData()
-  form.append('model', settings.transcriptModel)
-  form.append('file', new Blob([fs.readFileSync(videoPath)], { type: 'video/mp4' }), path.basename(videoPath))
-  const response = await fetchWithTimeout(`${settings.base}/audio/transcriptions`, { method: 'POST', headers: { Authorization: `Bearer ${settings.apiKey}` }, body: form })
-  const payload = await readProviderResponse(response)
-  const transcript = { provider: 'zhipu', model: settings.transcriptModel, text: responseText(payload), requiresReview: true, generatedAt: now() }
+  const audioPaths = (Array.isArray(audioInput) ? audioInput : [audioInput]).filter(Boolean)
+  if (!audioPaths.length) throw new Error('AUDIO_INPUT_REQUIRED: 未找到抽取后的音频分片')
+  const texts = []
+  for (const audioPath of audioPaths) {
+    const form = new FormData()
+    form.append('model', settings.transcriptModel)
+    form.append('file', new Blob([fs.readFileSync(audioPath)], { type: 'audio/wav' }), path.basename(audioPath))
+    const response = await fetchProviderWithRetry(`${settings.base}/audio/transcriptions`, { method: 'POST', headers: { Authorization: `Bearer ${settings.apiKey}` }, body: form })
+    const payload = await readProviderResponse(response)
+    texts.push(responseText(payload))
+  }
+  const transcript = { provider: 'zhipu', model: settings.transcriptModel, chunks: audioPaths.length, text: texts.join('\n'), requiresReview: true, generatedAt: now() }
   fs.writeFileSync(outputPath, JSON.stringify(transcript, null, 2))
   return transcript
 }
@@ -85,6 +125,17 @@ function forbiddenMatches(copy, forbiddenWords) {
   const words = Array.isArray(forbiddenWords) ? forbiddenWords.map((item) => String(item).trim()).filter(Boolean) : []
   const haystack = [copy.title, copy.body, ...(Array.isArray(copy.tags) ? copy.tags : [])].join('\n')
   return words.filter((word) => haystack.includes(word))
+}
+async function extractAudioChunks(ffmpeg, videoPath, packageDir) {
+  const audioDir = path.join(packageDir, 'audio')
+  fs.mkdirSync(audioDir, { recursive: true })
+  const wavPath = path.join(audioDir, 'audio.wav')
+  await runCommand(ffmpeg, ['-y', '-i', videoPath, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', wavPath], { cwd: packageDir })
+  const chunkSeconds = Math.max(10, Number(process.env.TRANSCRIPT_CHUNK_SECONDS || 30))
+  await runCommand(ffmpeg, ['-y', '-i', wavPath, '-f', 'segment', '-segment_time', String(chunkSeconds), '-reset_timestamps', '1', '-c', 'copy', path.join(audioDir, 'chunk-%03d.wav')], { cwd: packageDir })
+  const chunks = fs.readdirSync(audioDir).filter((item) => /^chunk-\d+\.wav$/.test(item)).sort().map((item) => path.join(audioDir, item))
+  if (!chunks.length) throw new Error('AUDIO_CHUNKS_MISSING: ffmpeg 未生成音频分片')
+  return chunks
 }
 async function zhipuRewrite(transcriptPath, context, outputPath) {
   const settings = zhipuSettings()
@@ -99,7 +150,7 @@ async function zhipuRewrite(transcriptPath, context, outputPath) {
     `优质选题：${JSON.stringify(context.goodTopics || [])}`,
     `转写正文：${transcript.text || ''}`
   ].join('\n')
-  const response = await fetchWithTimeout(`${settings.base}/chat/completions`, { method: 'POST', headers: { Authorization: `Bearer ${settings.apiKey}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: settings.rewriteModel, temperature: 0.7, messages: [{ role: 'system', content: '只输出符合要求的 JSON。' }, { role: 'user', content: prompt }] }) })
+  const response = await fetchProviderWithRetry(`${settings.base}/chat/completions`, { method: 'POST', headers: { Authorization: `Bearer ${settings.apiKey}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: settings.rewriteModel, temperature: 0.7, messages: [{ role: 'system', content: '只输出符合要求的 JSON。' }, { role: 'user', content: prompt }] }) })
   const payload = await readProviderResponse(response)
   const content = responseText(payload)
   const result = parseJsonContent(content)
@@ -123,7 +174,7 @@ async function processPackage(store, submission, pkg) {
     pkg.processing.steps.push({ name: 'download', startedAt: now() }); await runCommand(ytdlp, ['--no-playlist', '--restrict-filenames', '-o', path.join(packageDir, 'source.%(ext)s'), submission.sourceUrl], { cwd: packageDir }); pkg.processing.steps[0].finishedAt = now()
     const source = fs.readdirSync(packageDir).find((item) => /^source\./.test(item) && !item.endsWith('.json')); if (!source) throw new Error('DOWNLOAD_OUTPUT_MISSING: yt-dlp 未生成视频文件')
     pkg.processing.steps.push({ name: 'transcode', startedAt: now() }); await runCommand(ffmpeg, ['-y', '-i', path.join(packageDir, source), '-c:v', 'libx264', '-c:a', 'aac', path.join(packageDir, 'video.mp4')], { cwd: packageDir }); await runCommand(ffmpeg, ['-y', '-i', path.join(packageDir, 'video.mp4'), '-frames:v', '1', path.join(packageDir, 'cover.jpg')], { cwd: packageDir }); pkg.processing.steps.at(-1).finishedAt = now()
-    const transcriptPath = path.join(packageDir, 'transcript.json'); pkg.processing.steps.push({ name: 'transcription', provider: transcriptProvider ? 'command' : 'zhipu', startedAt: now() }); if (transcriptProvider) await runCommand(transcriptProvider, [path.join(packageDir, 'video.mp4'), transcriptPath], { cwd: packageDir }); else await zhipuTranscript(path.join(packageDir, 'video.mp4'), transcriptPath); pkg.processing.steps.at(-1).finishedAt = now()
+    const transcriptPath = path.join(packageDir, 'transcript.json'); pkg.processing.steps.push({ name: 'audio_extract', provider: 'ffmpeg', startedAt: now() }); const audioChunks = await extractAudioChunks(ffmpeg, path.join(packageDir, 'video.mp4'), packageDir); pkg.processing.steps.at(-1).finishedAt = now(); pkg.processing.steps.push({ name: 'transcription', provider: transcriptProvider ? 'command' : 'zhipu', model: transcriptProvider ? undefined : zhipuSettings().transcriptModel, chunks: audioChunks.length, startedAt: now() }); if (transcriptProvider) await runCommand(transcriptProvider, [path.join(packageDir, 'video.mp4'), transcriptPath], { cwd: packageDir }); else await zhipuTranscript(audioChunks, transcriptPath); pkg.processing.steps.at(-1).finishedAt = now()
     const copyPath = path.join(packageDir, 'copy.json'); pkg.processing.steps.push({ name: 'rewrite', provider: rewriteProvider ? 'command' : 'zhipu', startedAt: now() }); if (rewriteProvider) await runCommand(rewriteProvider, [transcriptPath, JSON.stringify({ positioning: account.positioning, audience: account.audience, titlePatterns: account.titlePatterns, forbiddenWords: account.forbiddenWords, goodTopics: account.goodTopics }), copyPath], { cwd: packageDir }); else await zhipuRewrite(transcriptPath, account, copyPath); const copy = JSON.parse(fs.readFileSync(copyPath, 'utf8')); const forbidden = forbiddenMatches(copy, account.forbiddenWords); if (forbidden.length) throw new Error(`FORBIDDEN_WORDS: 改写结果命中账号禁用词：${forbidden.join('、')}`); pkg.processing.steps.at(-1).finishedAt = now()
     const reviewNotice = copy.requiresReview === false ? '' : '\n\n审核提示：本稿由 AI 生成或改写，发布前必须人工核对事实、版权、禁用词和平台规则。'
     const copyText = `标题：${copy.title || ''}\n\n正文：${copy.body || ''}\n\n标签：${(copy.tags || []).join('、')}${reviewNotice}\n`; const copyTextPath = path.join(packageDir, 'copy.txt'); fs.writeFileSync(copyTextPath, copyText); const archivePath = path.join(packageDir, 'package.zip'); createZipArchive(archivePath, [{ name: 'video.mp4', path: path.join(packageDir, 'video.mp4') }, { name: 'cover.jpg', path: path.join(packageDir, 'cover.jpg') }, { name: 'copy.txt', path: copyTextPath }])

@@ -73,3 +73,34 @@ test('Zhipu provider fails clearly when the local key is missing', async () => {
   try { await assert.rejects(() => zhipuTranscript('missing-video.mp4', 'missing-transcript.json'), /ZHIPU_API_KEY_REQUIRED/) }
   finally { if (previousKey !== undefined) process.env.ZHIPU_API_KEY = previousKey }
 })
+
+test('Zhipu transcription retries transient 5xx and uses the corrected ASR model', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'content-pipeline-retry-'))
+  const audio = path.join(dir, 'chunk-000.wav'); const output = path.join(dir, 'transcript.json')
+  fs.writeFileSync(audio, 'audio')
+  const previousKey = process.env.ZHIPU_API_KEY
+  const previousModel = process.env.ZHIPU_TRANSCRIPT_MODEL
+  const previousFetch = global.fetch
+  delete process.env.ZHIPU_TRANSCRIPT_MODEL
+  process.env.ZHIPU_API_KEY = 'mock-key'
+  let calls = 0
+  global.fetch = async (_url, options) => {
+    calls += 1
+    assert.equal(await options.body.get('model'), 'glm-asr-2511')
+    if (calls === 1) return { ok: false, status: 503, text: async () => '{}' , arrayBuffer: async () => new ArrayBuffer(0) }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ text: '重试后转写成功' }) }
+  }
+  try {
+    const { zhipuTranscript } = require('../src/server')
+    const result = await zhipuTranscript([audio], output)
+    assert.equal(calls, 2)
+    assert.equal(result.text, '重试后转写成功')
+  } finally {
+    if (previousKey === undefined) delete process.env.ZHIPU_API_KEY
+    else process.env.ZHIPU_API_KEY = previousKey
+    if (previousModel === undefined) delete process.env.ZHIPU_TRANSCRIPT_MODEL
+    else process.env.ZHIPU_TRANSCRIPT_MODEL = previousModel
+    global.fetch = previousFetch
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
