@@ -3,6 +3,12 @@ const assert = require('node:assert/strict')
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
+// processPackage writes to the configured store even when input validation fails.
+const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'pipeline-suite-'))
+process.env.DOTENV_FILE = path.join(sandbox, '.env')
+process.env.DATA_FILE = path.join(sandbox, 'store.json')
+process.env.PROCESSING_DIR = path.join(sandbox, 'processing')
+test.after(() => fs.rmSync(sandbox, { recursive: true, force: true }))
 const { validateTargets, aggregate, actionPackage, processPackage, zhipuTranscript, zhipuRewrite, createZipArchive } = require('../src/server')
 
 test('targets require an active account with matching platform and no duplicates', () => {
@@ -86,15 +92,19 @@ test('Zhipu transcription retries transient 5xx and uses the corrected ASR model
   let calls = 0
   global.fetch = async (_url, options) => {
     calls += 1
-    assert.equal(await options.body.get('model'), 'glm-asr-2511')
+    assert.equal(await options.body.get('model'), 'glm-asr-2512')
     if (calls === 1) return { ok: false, status: 503, text: async () => '{}' , arrayBuffer: async () => new ArrayBuffer(0) }
-    return { ok: true, status: 200, text: async () => JSON.stringify({ text: '重试后转写成功' }) }
+    assert.equal(options.body.get('file').name, calls === 2 ? 'chunk-000.wav' : 'chunk-001.wav')
+    return { ok: true, status: 200, text: async () => JSON.stringify({ text: calls === 2 ? '重试后转写成功' : '第二片' }) }
   }
   try {
     const { zhipuTranscript } = require('../src/server')
-    const result = await zhipuTranscript([audio], output)
-    assert.equal(calls, 2)
-    assert.equal(result.text, '重试后转写成功')
+    const second = path.join(dir, 'chunk-001.wav')
+    fs.writeFileSync(second, 'second')
+    const result = await zhipuTranscript([audio, second], output)
+    assert.equal(calls, 3)
+    assert.equal(result.chunks, 2)
+    assert.equal(result.text, '重试后转写成功\n第二片')
   } finally {
     if (previousKey === undefined) delete process.env.ZHIPU_API_KEY
     else process.env.ZHIPU_API_KEY = previousKey
@@ -102,5 +112,21 @@ test('Zhipu transcription retries transient 5xx and uses the corrected ASR model
     else process.env.ZHIPU_TRANSCRIPT_MODEL = previousModel
     global.fetch = previousFetch
     fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a missing key leaves the entire package failed, without a placeholder', async () => {
+  const previous = process.env
+  process.env = { ...previous, ZHIPU_API_KEY: '', TRANSCRIPT_PROVIDER_COMMAND: '', REWRITE_PROVIDER_COMMAND: '' }
+  try {
+    const pkg = { id: 'nokey', accountId: 'acct' }
+    const store = { accounts: [{ id: 'acct' }], packages: [pkg], events: [] }
+    await processPackage(store, { id: 's', sourceUrl: 'https://example.invalid/post' }, pkg)
+    assert.equal(pkg.status, 'failed')
+    assert.match(pkg.error.message, /ZHIPU_API_KEY_REQUIRED/)
+    assert.equal(pkg.archivePath, undefined)
+    assert.equal(store.events.at(-1).action, 'processing_failed')
+  } finally {
+    process.env = previous
   }
 })

@@ -7,7 +7,9 @@
   "scripts": {
     "start": "node src/server.js",
     "test": "node --test",
-    "check": "node --check src/server.js"
+    "check": "node --check src/server.js && node --check public/sw.js && node --check scripts/check-media.js && node --check scripts/check-asr.js",
+    "check:media": "node scripts/check-media.js",
+    "check:asr": "node scripts/check-asr.js"
   },
   "engines": { "node": ">=18" }
 }
